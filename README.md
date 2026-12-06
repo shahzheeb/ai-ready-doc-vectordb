@@ -97,6 +97,96 @@ Open `http://localhost:3000` in your browser.
 | `/api/chat/sessions` | `GET` | List persisted workspace chat sessions |
 | `/api/chat/sessions/{session_id}` | `GET` / `DELETE` | Load or delete a chat session and its messages |
 
+## Database Schema & ER Diagram
+
+PostgreSQL 16 runs with the `vector` (`pgvector`) extension enabled via [0001_initial_schema.py](backend/alembic/versions/0001_initial_schema.py).
+
+```mermaid
+erDiagram
+    documents ||--o{ document_chunks : "has chunks (CASCADE)"
+    chat_sessions ||--o{ chat_messages : "has messages (CASCADE)"
+
+    documents {
+        uuid id PK
+        text filename
+        text content_type
+        int8 file_size_bytes
+        varchar_64 sha256_hash
+        text s3_bucket
+        text s3_key UK
+        varchar_20 status
+        text error_message
+        int4 page_count
+        int4 chunk_count
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    document_chunks {
+        uuid id PK
+        uuid document_id FK
+        int4 chunk_index
+        int4 page_number
+        text content
+        int4 token_count
+        vector_1024 embedding
+        tsvector search_vector
+        jsonb metadata_json
+        timestamptz created_at
+    }
+
+    chat_sessions {
+        uuid id PK
+        text title
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    chat_messages {
+        uuid id PK
+        uuid session_id FK
+        varchar_20 role
+        text content
+        jsonb citations
+        jsonb usage
+        timestamptz created_at
+    }
+```
+
+### Tables & Indexes
+
+- **`documents`**: Tracks uploaded PDFs stored in Amazon S3 and their async ingestion status (`pending`, `processing`, `ready`, `failed`).
+  - Indexes: `documents_pkey` (`id`), `documents_s3_key_key` (`s3_key` unique), `ix_documents_sha256_hash` (`sha256_hash`), `ix_documents_status` (`status`).
+- **`document_chunks`**: Stores overlapping page chunks, 1024-dimensional embeddings, and a persisted generated `TSVECTOR` (`to_tsvector('english', content)`). Rows cascade-delete when the parent document is deleted.
+  - Indexes: `document_chunks_pkey` (`id`), `ix_document_chunks_doc_idx` (`document_id`, `chunk_index`), `ix_document_chunks_embedding_hnsw` (`USING hnsw (embedding vector_cosine_ops) WITH (m='16', ef_construction='64')`), `ix_document_chunks_search_vector` (`USING gin (search_vector)`).
+- **`chat_sessions` & `chat_messages`**: Persist multi-turn Q&A threads, cited chunk snapshots (`citations` JSONB), and token usage (`usage` JSONB).
+  - Indexes: `chat_sessions_pkey` (`id`), `chat_messages_pkey` (`id`), `ix_chat_messages_session_id` (`session_id`).
+- **`alembic_version`**: Managed by Alembic to record the applied migration revision (`0001_initial_schema`).
+
+### Sample Table Data
+
+#### `documents`
+| id | filename | status | page_count | chunk_count | file_size_bytes | s3_key |
+|---|---|---|---:|---:|---:|---|
+| `a884d0bf-2b6d-4e15-b6c3-8ae7f58c316c` | `architecture-guide.pdf` | `ready` | 2 | 4 | 73027 | `documents/a884d0bf-2b6d-4e15-b6c3-8ae7f58c316c/architecture-guide.pdf` |
+
+#### `document_chunks`
+| document_id | page_number | chunk_index | token_count | vector_dims | embedding (preview) | content (preview) |
+|---|---:|---:|---:|---:|---|---|
+| `a884d0bf-...` | 1 | 0 | 133 | 1024 | `[-0.01524,-0.00308,-0.00851,...]` | `Hybrid search combines pgvector cosine similarity with PostgreSQL full-text search...` |
+| `a884d0bf-...` | 2 | 3 | 81 | 1024 | `[-0.03938,-0.00416,-0.01766,...]` | `Reciprocal Rank Fusion merges vector and keyword ranks using k=60...` |
+
+#### `chat_sessions`
+| id | title | created_at (UTC) |
+|---|---|---|
+| `eebe45ab-c857-42bb-a169-7c7d85546bdc` | `How does hybrid search rank chunks?` | `2026-12-06 05:41:49+00` |
+
+#### `chat_messages`
+| session_id | role | citations (count) | usage | content (preview) |
+|---|---|---:|---|---|
+| `eebe45ab-...` | `user` | 0 | `null` | `How does hybrid search rank chunks?` |
+| `eebe45ab-...` | `assistant` | 2 | `{"inputTokens": 783, "outputTokens": 100, "totalTokens": 883}` | `Hybrid search combines pgvector cosine similarity and PostgreSQL FTS via RRF [1][2]...` |
+
 ## Notes and Limitations
 
 - **Text-based PDFs**: PDFs must contain an embedded text layer; image-only scanned PDFs fail indexing with a clear error message because OCR is not included in v1.
