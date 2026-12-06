@@ -163,6 +163,14 @@ erDiagram
   - Indexes: `chat_sessions_pkey` (`id`), `chat_messages_pkey` (`id`), `ix_chat_messages_session_id` (`session_id`).
 - **`alembic_version`**: Managed by Alembic to record the applied migration revision (`0001_initial_schema`).
 
+### How `document_chunks` Stores Each Chunk
+
+`document_chunks` is the only vector + full-text search table in the schema (`documents`, `chat_sessions`, and `chat_messages` are standard relational tables in the same ACID PostgreSQL database). Each row in `document_chunks` stores three representations of the same PDF passage side by side:
+
+- **`content`** (`TEXT`): The raw readable text extracted from the PDF page, returned in search results and passed to the LLM for RAG answers.
+- **`search_vector`** (`TSVECTOR`, GIN-indexed): Not raw text or AI vectors—it is a PostgreSQL full-text search index automatically generated via `to_tsvector('english', content)`. PostgreSQL lowercases words, removes English stop words (`for`, `and`, `the`), stems words to root lexemes (e.g., `combines` -> `'combin'`, `searches` -> `'search'`), and records word positions (e.g., `'search':2,10`).
+- **`embedding`** (`VECTOR(1024)`, HNSW-indexed): The 1,024-dimensional AI embedding vector used for semantic similarity search (`<=>` cosine distance).
+
 ### Sample Table Data
 
 #### `documents`
@@ -171,10 +179,10 @@ erDiagram
 | `a884d0bf-2b6d-4e15-b6c3-8ae7f58c316c` | `architecture-guide.pdf` | `ready` | 2 | 4 | 73027 | `documents/a884d0bf-2b6d-4e15-b6c3-8ae7f58c316c/architecture-guide.pdf` |
 
 #### `document_chunks`
-| document_id | page_number | chunk_index | token_count | vector_dims | embedding (preview) | content (preview) |
-|---|---:|---:|---:|---:|---|---|
-| `a884d0bf-...` | 1 | 0 | 133 | 1024 | `[-0.01524,-0.00308,-0.00851,...]` | `Hybrid search combines pgvector cosine similarity with PostgreSQL full-text search...` |
-| `a884d0bf-...` | 2 | 3 | 81 | 1024 | `[-0.03938,-0.00416,-0.01766,...]` | `Reciprocal Rank Fusion merges vector and keyword ranks using k=60...` |
+| document_id | page_number | chunk_index | token_count | vector_dims | embedding (preview) | search_vector (preview) | content (preview) |
+|---|---:|---:|---:|---:|---|---|---|
+| `a884d0bf-...` | 1 | 0 | 133 | 1024 | `[-0.01524,-0.00308,-0.00851,...]` | `'combin':3 'cosin':5 'full':8 'hybrid':1 'pgvector':4 'search':2,10 ...` | `Hybrid search combines pgvector cosine similarity with PostgreSQL full-text search...` |
+| `a884d0bf-...` | 2 | 3 | 81 | 1024 | `[-0.03938,-0.00416,-0.01766,...]` | `'fusion':3 'k':10 'keyword':7 'merg':4 'rank':2,8 'reciproc':1 ...` | `Reciprocal Rank Fusion merges vector and keyword ranks using k=60...` |
 
 #### `chat_sessions`
 | id | title | created_at (UTC) |
